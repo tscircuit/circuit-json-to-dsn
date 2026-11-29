@@ -76,14 +76,24 @@ export class AddStructureStage extends ConverterStage<CircuitJson, SpectraDsn> {
     const DEFAULT_VIA_OUTER_DIAMETER = 600
     const DEFAULT_VIA_HOLE_DIAMETER = 300
 
-    // Define corner points in circuit JSON space
-    const corners = [
-      { x: centerX - halfWidth, y: centerY - halfHeight }, // Top left
-      { x: centerX + halfWidth, y: centerY - halfHeight }, // Top right
-      { x: centerX + halfWidth, y: centerY + halfHeight }, // Bottom right
-      { x: centerX - halfWidth, y: centerY + halfHeight }, // Bottom left
-      { x: centerX - halfWidth, y: centerY - halfHeight }, // Close path
-    ]
+    const rawOutline = pcbBoard?.outline
+    let corners: Array<{ x: number; y: number }>
+    if (Array.isArray(rawOutline) && rawOutline.length >= 3) {
+      const first = rawOutline[0]
+      const last = rawOutline[rawOutline.length - 1]
+      corners =
+        first && last && (first.x !== last.x || first.y !== last.y)
+          ? [...rawOutline, { x: first.x, y: first.y }]
+          : [...rawOutline]
+    } else {
+      corners = [
+        { x: centerX - halfWidth, y: centerY - halfHeight },
+        { x: centerX + halfWidth, y: centerY - halfHeight },
+        { x: centerX + halfWidth, y: centerY + halfHeight },
+        { x: centerX - halfWidth, y: centerY + halfHeight },
+        { x: centerX - halfWidth, y: centerY - halfHeight },
+      ]
+    }
 
     // Transform all corners using the transformation matrix
     const coordinates: number[] = []
@@ -136,11 +146,18 @@ export class AddStructureStage extends ConverterStage<CircuitJson, SpectraDsn> {
     let holeDiameter = DEFAULT_VIA_HOLE_DIAMETER
 
     if (pcbVia) {
+      const originPoint = applyToPoint(circuitJsonToDsnTransformMatrix, {
+        x: 0,
+        y: 0,
+      })
       const scaledUnit = applyToPoint(circuitJsonToDsnTransformMatrix, {
         x: 1,
         y: 0,
       })
-      const scaleFactor = Math.abs(scaledUnit.x)
+      const scaleFactor = Math.hypot(
+        scaledUnit.x - originPoint.x,
+        scaledUnit.y - originPoint.y,
+      )
 
       outerDiameter = Math.round((pcbVia.outer_diameter ?? 0.6) * scaleFactor)
       holeDiameter = Math.round((pcbVia.hole_diameter ?? 0.3) * scaleFactor)
