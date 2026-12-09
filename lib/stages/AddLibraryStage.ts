@@ -205,8 +205,9 @@ export class AddLibraryStage extends ConverterStage<CircuitJson, SpectraDsn> {
     const padInfos: string[] = []
 
     for (const pad of smtPads) {
-      const relX = Math.round((pad.x - componentX) * 1000) // Convert to μm for precision
-      const relY = Math.round((pad.y - componentY) * 1000)
+      const padCenter = this.getSmtPadCenter(pad)
+      const relX = Math.round((padCenter.x - componentX) * 1000) // Convert to μm for precision
+      const relY = Math.round((padCenter.y - componentY) * 1000)
 
       let padDesc: string
       switch (pad.shape) {
@@ -220,6 +221,9 @@ export class AddLibraryStage extends ConverterStage<CircuitJson, SpectraDsn> {
         case "pill":
         case "rotated_pill":
           padDesc = `p:${Math.round(pad.width * 1000)}x${Math.round(pad.height * 1000)}`
+          break
+        case "polygon":
+          padDesc = `poly:${this.getPolygonPadLocalPointsKey(pad)}`
           break
         default:
           padDesc = `u:${pad.shape}`
@@ -306,10 +310,9 @@ export class AddLibraryStage extends ConverterStage<CircuitJson, SpectraDsn> {
         break
       }
       case "polygon": {
-        // For polygons, create a hash-based ID
-        const pointsStr = smtPad.points
-          .map((p: any) => `${p.x},${p.y}`)
-          .join("_")
+        // For polygons, create a hash-based ID from the pad-local points so
+        // identical pads share a padstack wherever they are on the board
+        const pointsStr = this.getPolygonPadLocalPointsKey(smtPad)
         padstackId = `p${this.simpleHash(pointsStr)}`
         break
       }
@@ -426,16 +429,15 @@ export class AddLibraryStage extends ConverterStage<CircuitJson, SpectraDsn> {
         break
       }
       case "polygon": {
+        // Padstack shapes are relative to the pin, so express the polygon
+        // relative to the pad center (the pin position)
         const coordinates: number[] = []
-        for (const point of smtPad.points) {
-          // Handle both point formats (object or array)
-          const x = Array.isArray(point) ? point[0] : point.x
-          const y = Array.isArray(point) ? point[1] : point.y
+        for (const point of this.getPolygonPadLocalPoints(smtPad)) {
           const transformed = applyToPoint(
             this.ctx.circuitJsonToDsnTransformMatrix!,
-            { x, y },
+            point,
           )
-          coordinates.push(transformed.x, transformed.y)
+          coordinates.push(Math.round(transformed.x), Math.round(transformed.y))
         }
         const polygon = new DsnPolygon({
           layer: layerName,
@@ -531,8 +533,9 @@ export class AddLibraryStage extends ConverterStage<CircuitJson, SpectraDsn> {
     // Calculate relative position (pad position - component position)
     const componentX = component.center?.x ?? 0
     const componentY = component.center?.y ?? 0
-    const relativeX = smtPad.x - componentX
-    const relativeY = smtPad.y - componentY
+    const padCenter = this.getSmtPadCenter(smtPad)
+    const relativeX = padCenter.x - componentX
+    const relativeY = padCenter.y - componentY
 
     // Transform to DSN space
     const transformed = applyToPoint(transformMatrix, {
@@ -622,6 +625,52 @@ export class AddLibraryStage extends ConverterStage<CircuitJson, SpectraDsn> {
       y: transformed.y,
       rotation: platedHole.ccw_rotation ?? 0,
     })
+  }
+
+  /**
+   * Returns the center of an SMT pad. Polygon pads have no x/y in circuit
+   * json, only absolute points, so their center is the center of the points'
+   * bounding box.
+   */
+  private getSmtPadCenter(smtPad: any): { x: number; y: number } {
+    if (smtPad.shape !== "polygon") {
+      return { x: smtPad.x, y: smtPad.y }
+    }
+    const points = this.getPolygonPadPoints(smtPad)
+    const xs = points.map((p) => p.x)
+    const ys = points.map((p) => p.y)
+    return {
+      x: (Math.min(...xs) + Math.max(...xs)) / 2,
+      y: (Math.min(...ys) + Math.max(...ys)) / 2,
+    }
+  }
+
+  private getPolygonPadPoints(smtPad: any): Array<{ x: number; y: number }> {
+    return (smtPad.points ?? []).map((point: any) =>
+      // Handle both point formats (object or array)
+      Array.isArray(point)
+        ? { x: point[0], y: point[1] }
+        : { x: point.x, y: point.y },
+    )
+  }
+
+  /**
+   * Polygon pad points relative to the pad center (in mm)
+   */
+  private getPolygonPadLocalPoints(
+    smtPad: any,
+  ): Array<{ x: number; y: number }> {
+    const center = this.getSmtPadCenter(smtPad)
+    return this.getPolygonPadPoints(smtPad).map((p) => ({
+      x: p.x - center.x,
+      y: p.y - center.y,
+    }))
+  }
+
+  private getPolygonPadLocalPointsKey(smtPad: any): string {
+    return this.getPolygonPadLocalPoints(smtPad)
+      .map((p) => `${Math.round(p.x * 1000)},${Math.round(p.y * 1000)}`)
+      .join("_")
   }
 
   /**
